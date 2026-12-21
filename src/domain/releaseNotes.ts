@@ -1,33 +1,30 @@
 export const releaseNotes = [
   {
-    title: "Merge PDF",
+    title: "Delete a page in Detail",
     items: [
-      "Combine multiple PDFs into one file and drag files into the required order.",
-      "Choose an output folder, or create a timestamped merge folder beside the first PDF. Source files are kept unchanged.",
-      "Track merge progress and review file or page errors. A failed batch does not leave a partial output PDF.",
+      "The red trash button next to Rotate removes only the page you are viewing, after confirmation.",
+      "Detail stays open on the next page, or the previous page if you removed the last one. The only remaining page cannot be deleted.",
     ],
   },
   {
-    title: "Insert pages and TIFF",
+    title: "Undo in Detail",
     items: [
-      "Compact progress shows the current file and page count during insertion.",
-      "Failed batches list detected file and page errors together, with details available from one button.",
-      "Expanded TIFF support includes multi-page scans, JPEG/YCbCr, CMYK, palette, ICC profiles, fax compression, and recoverable missing strip counts.",
+      "Ctrl+Z or the Undo button restores a deleted page with its edits intact.",
+      "If you paint on the next page after deleting, undo the new paint first, then undo the deletion.",
     ],
   },
   {
-    title: "Crop",
+    title: "Restore a page from Preview",
     items: [
-      "Pending crops stay open when clicking outside the page.",
-      "Apply and cancel controls make it clear whether a crop is kept or discarded.",
+      "Close Detail and press Ctrl+Z in Preview to restore the page and scroll back to it.",
+      "Restoring a page keeps later edits on other pages. Undo is available before saving.",
     ],
   },
   {
-    title: "PDF output",
+    title: "Split on smaller screens",
     items: [
-      "Keep the original PDF version when possible, raising it only when the included content requires a newer version.",
-      "Merge preserves page content and embedded image streams without rasterizing pages or reducing image resolution.",
-      "Output structure checks cover save, split, and merge. PDF/A conversion remains a separate step.",
+      "Narrow windows keep Settings, the panel menu and Split visible along the right edge.",
+      "Use the menu to open Grid and split options. Widening the window restores your previous panel layout.",
     ],
   },
 ];

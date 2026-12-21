@@ -1459,7 +1459,9 @@ button:disabled {
   top: 118px;
   right: 76px;
   z-index: 35;
-  width: 292px;
+  width: min(292px, calc(100vw - 84px));
+  max-height: calc(100vh - 130px);
+  overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
@@ -1571,6 +1573,8 @@ button:disabled {
 
 .detail-panel-mini {
   display: flex;
+  min-height: 0;
+  overflow-y: auto;
   flex-direction: column;
   align-items: center;
   gap: 10px;
@@ -3169,6 +3173,14 @@ button:disabled {
   background: rgba(255, 255, 255, 0.12);
 }
 
+.full-preview-toolbar .delete-preview-page {
+  color: #ff737e;
+}
+
+.full-preview-toolbar .delete-preview-page:hover:not(:disabled) {
+  background: rgba(255, 51, 71, 0.18);
+}
+
 .full-preview-toolbar button:disabled {
   cursor: not-allowed;
   opacity: 0.35;
@@ -3239,11 +3251,21 @@ button:disabled {
   }
 
   .editor-layout {
-    grid-template-columns: 58px minmax(0, 1fr);
+    grid-template-columns: 58px minmax(0, 1fr) 286px;
   }
 
+  .editor-layout.is-detail-collapsed {
+    grid-template-columns: 58px minmax(0, 1fr) 62px;
+  }
+}
+
+@media (max-height: 660px) {
   .detail-panel {
-    display: none;
+    overflow-y: auto;
+  }
+
+  .split-control-panel {
+    min-height: 340px;
   }
 }
 
@@ -3252,8 +3274,7 @@ button:disabled {
     overflow: auto;
   }
 
-  .app-titlebar-actions,
-  .detail-panel {
+  .app-titlebar-actions {
     display: none;
   }
 
@@ -3266,8 +3287,18 @@ button:disabled {
     border-bottom: 1px solid var(--line);
   }
 
-  .editor-layout {
-    grid-template-columns: 1fr;
+  .editor-layout,
+  .editor-layout.is-detail-collapsed {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) 62px;
+  }
+
+  .detail-panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 25;
+    width: min(286px, 100%);
+    box-shadow: var(--shadow);
   }
 
   .tool-rail {

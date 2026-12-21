@@ -20,7 +20,8 @@ const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0,0
 ctx.fillStyle = '#123456'; ctx.fillRect(30,30,360,170);
 ctx.fillStyle = '#222'; ctx.font = '24px sans-serif'; ctx.fillText('Crop interaction test',30,270);
 const initial = createDemoDocument(); initial.filePath = 'fixture.pdf'; initial.thumbnailLayout = 'grid';
-initial.pages = initial.pages.slice(0,3).map(page => ({ ...page, source: { type:'image', fileName:'fixture.png', filePath:canvas.toDataURL(), width:420, height:594 } }));
+const count = location.search === '?long' ? 48 : 3;
+initial.pages = initial.pages.slice(0,count).map(page => ({ ...page, source: { type:'image', fileName:'fixture.png', filePath:canvas.toDataURL(), width:420, height:594 } }));
 initial.pages[0].paintEdits = [
   { id:'cover', type:'cover', color:'#ee4444', x:0.2, y:0.4, width:0.25, height:0.1 },
   { id:'text', type:'text', text:'Existing edit', x:0.2, y:0.6, width:0.3, height:0.08, bold:false, italic:false, underline:false, fontFamily:'Arial', fontSize:13, textAlign:'left', color:'#111827' }
@@ -47,7 +48,7 @@ try {
     server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null, hmr: false },
     plugins: [{ name: "crop-fixture", configureServer(vite) {
       vite.middlewares.use(async (req, res, next) => {
-        if (req.url !== "/__crop_test") return next();
+        if (req.url !== "/__crop_test" && req.url !== "/__crop_test?long") return next();
         res.setHeader("Content-Type", "text/html");
         res.end(await vite.transformIndexHtml(req.url, html));
       });
@@ -125,6 +126,7 @@ try {
   await assertNudge(() => page.keyboard.press("Control+t"));
   await assertNudge(() => button("Pick color from screen").click());
   await assertNudge(() => button("Rotate page right").click());
+  await assertNudge(() => button("Delete current page").click());
   await assertNudge(() => page.keyboard.press("Control+r"));
   await assertNudge(() => button("Undo last paint edit").click());
   await assertNudge(() => page.keyboard.press("Control+z"));
@@ -219,6 +221,129 @@ try {
   await assertNudge(outside, "detail-crop-action-highlight");
   await page.screenshot({ path: join(screenshotDir, "crop-actions-compact.png") });
   check("Both actions fit a compact desktop viewport; reduced motion uses a highlight instead of shaking");
+  await button("Cancel crop").click();
+  const ids = () => page.evaluate(() => window.fixture.pages.map(p => p.id));
+  const pageIds = await ids();
+  const beforeDelete = await edits();
+  const undo = () => page.keyboard.press("Control+z");
+  const removeCurrent = async () => {
+    await button("Delete current page").click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await page.locator(".editable-preview-page").waitFor();
+  };
+  const paint = async () => {
+    await button("Cover with color").click();
+    const box = await page.locator(".editable-preview-page").boundingBox();
+    await page.mouse.move(box.x + box.width * .25, box.y + box.height * .35);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .55, box.y + box.height * .45, { steps: 4 });
+    await page.mouse.up();
+  };
+  await page.screenshot({ path: join(screenshotDir, "detail-delete.png") });
+  await button("Delete current page").click();
+  await undo();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Escape");
+  await page.getByRole("alertdialog").waitFor({ state: "detached" });
+  assert.deepEqual(await ids(), pageIds);
+  assert.deepEqual(await edits(), beforeDelete);
+  assert.equal(await page.getByLabel("Go to page", { exact: true }).inputValue(), "1");
+  await paint();
+  const painted = await edits();
+  assert.equal(painted.length, beforeDelete.length + 1);
+  await removeCurrent();
+  assert.deepEqual(await ids(), pageIds.slice(1));
+  assert.equal(await page.getByLabel("Go to page", { exact: true }).inputValue(), "1");
+  await paint();
+  assert.equal((await edits()).length, 1);
+  await undo();
+  assert.equal((await edits()).length, 0);
+  await undo();
+  assert.deepEqual(await ids(), pageIds);
+  assert.deepEqual(await edits(), painted);
+  await undo();
+  assert.deepEqual(await edits(), beforeDelete);
+  check("Detail confirms deletion, blocks shortcuts behind the dialog and undoes paint/delete/paint in order");
+
+  await removeCurrent();
+  await paint();
+  const survivingPaint = await edits();
+  await button("Close preview").click();
+  await undo();
+  assert.deepEqual(await ids(), pageIds);
+  assert.deepEqual(await edits(), beforeDelete);
+  assert.deepEqual(await page.evaluate(() => window.fixture.pages[1].paintEdits), survivingPaint);
+  assert.equal(await page.evaluate(() => window.fixture.lastSelectedPageNumber), 1);
+  await openPreview();
+  await button("Next page").click();
+  await removeCurrent();
+  assert.deepEqual(await ids(), [pageIds[0], pageIds[2]]);
+  await removeCurrent();
+  assert.equal(await page.getByLabel("Go to page", { exact: true }).inputValue(), "1");
+  assert(await button("Delete current page").isDisabled());
+  await button("Restore deleted page").click();
+  assert.equal(await page.getByLabel("Go to page", { exact: true }).inputValue(), "2");
+  await page.keyboard.press("Escape");
+  await undo();
+  assert.deepEqual(await ids(), pageIds);
+  assert.equal(await page.evaluate(() => window.fixture.previewUndoStack.length), 0);
+  check("Preview restores edited pages, preserves other edits and shares one undo stack with Detail");
+
+  for (const width of [1100, 760, 640]) {
+    await page.setViewportSize({ width, height: 720 });
+    await button("Show details panel").waitFor();
+    const rail = page.locator(".detail-panel-mini");
+    assert.equal(await rail.getByRole("button").count(), 3);
+    const rect = await rail.boundingBox();
+    assert(rect.x >= width - 65 && rect.x + rect.width <= width && rect.y + rect.height <= 721);
+    await button("Preview settings").click();
+    await button("Close preview settings").click();
+    await button("Show details panel").click();
+    await page.locator(".thumbnail-layout-control").waitFor();
+    await page.getByRole("checkbox", { name: "Each page as a separate file" }).check();
+    await button("Hide details panel").click();
+    assert(await rail.getByRole("button", { name: "Split PDF" }).isEnabled());
+    await page.screenshot({ path: join(screenshotDir, "mini-" + width + ".png") });
+  }
+  await page.setViewportSize({ width: 1400, height: 850 });
+  await button("Hide details panel").waitFor();
+  await button("Hide details panel").click();
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await button("Show details panel").click();
+  await button("Hide details panel").waitFor();
+  await page.setViewportSize({ width: 1400, height: 850 });
+  await button("Show details panel").waitFor();
+  check("Compact Settings/Menu/Split work and resizing preserves both desktop preferences");
+  await page.goto(page.url() + "?long");
+  await openPreview();
+  await page.getByLabel("Go to page", { exact: true }).fill("15");
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog", { name: "Page 15 preview" }).waitFor();
+  await page.locator(".editable-preview-page").waitFor();
+  await paint();
+  const editedPage = await page.evaluate(() => window.fixture.pages[14]);
+  assert.equal(editedPage.paintEdits.length, 1);
+  await removeCurrent();
+  assert.equal((await ids())[14], "page-16");
+  await page.keyboard.press("Escape");
+  await page.locator(".full-preview-overlay").waitFor({ state: "detached" });
+  const grid = page.locator(".page-grid-scroll");
+  await grid.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await button("Open page 47 preview").waitFor();
+  await undo();
+  await page.waitForFunction(() => {
+    const target = document.querySelector('.page-card.is-selected [aria-label="Open page 15 preview"]');
+    if (!target) return false;
+    const bounds = target.getBoundingClientRect();
+    return bounds.top > 0 && bounds.bottom < window.innerHeight;
+  });
+  assert.deepEqual(await page.evaluate(() => window.fixture.pages[14]), editedPage);
+  await page.locator(".page-grid-scroll:not(.is-scrolling) .page-card.is-selected").hover();
+  await button("Open page 15 preview").click();
+  await page.locator(".editable-preview-page").waitFor();
+  await undo();
+  assert.equal(await page.evaluate(() => window.fixture.pages[14].paintEdits.length), 0);
+  check("After scrolling to the end, Preview undo finds page 15 with paint intact; Detail can undo that paint");
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ root, checks, errors, screenshotDir }, null, 2));
 } finally {

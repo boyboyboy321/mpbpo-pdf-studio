@@ -123,13 +123,16 @@ type SplitState =
 type SaveState = { status: "idle" } | { status: "running" } | { status: "success" } | { status: "error"; message: string };
 
 interface FullPreviewState {
-  initialTool?: DetailTool;
   page: PdfPage;
   preview: PdfPagePreview | null;
   status: "loading" | "ready" | "error";
 }
 
 type DetailTool = "cover" | "crop" | "hand" | "straighten" | "text";
+type DetailUndoStep =
+  | { type: "delete"; pageId: string }
+  | { type: "paint"; pageId: string; editId: string };
+
 interface FullPreviewPageChangeOptions {
   scrollPreview?: boolean;
 }
@@ -274,13 +277,17 @@ export function EditorView({
   const fileWriteRunningRef = useRef(false);
   const closeBypassRef = useRef(false);
   const smallPreviewCompleteRef = useRef(false);
-  const [fullPreview, setFullPreview] = useState<FullPreviewState | null>(null);
+  const [fullPreview, setFullPreview] = useState(false);
+  const [detailSteps, setDetailSteps] = useState<DetailUndoStep[]>([]);
   const [hovered, setHovered] = useState<HoverState | null>(null);
   const [detailPreviewVersion, setDetailPreviewVersion] = useState(0);
   const [detailPriorityActive, setDetailPriorityActive] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ pageNumbers: number[] } | null>(null);
   const [closeConfirmationOpen, setCloseConfirmationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 1100px)").matches);
+  const [compactPanelOpen, setCompactPanelOpen] = useState(false);
+  const panelVisible = compactWindow ? compactPanelOpen : document.detailPanelVisible;
   const [splitLocationMenuOpen, setSplitLocationMenuOpen] = useState(false);
   const [pageScrollTarget, setPageScrollTarget] = useState<number | null>(null);
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
@@ -288,6 +295,24 @@ export function EditorView({
   const [insertState, setInsertState] = useState<InsertState>({ status: "idle" });
   const insertRunningRef = useRef(false);
   const insertRunning = insertState.status === "running";
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1100px)");
+    const resize = () => {
+      setCompactWindow(media.matches);
+      setCompactPanelOpen(false);
+      setSplitLocationMenuOpen(false);
+    };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+
+  function togglePanel() {
+    setSplitLocationMenuOpen(false);
+    setSettingsOpen(false);
+    if (compactWindow) setCompactPanelOpen((open) => !open);
+    else dispatch({ type: "toggle-detail-panel" });
+  }
 
   useEffect(() => {
     setInsertState({ status: "idle" });
@@ -332,7 +357,7 @@ export function EditorView({
     if (eachPageSplitCheckboxRef.current) {
       eachPageSplitCheckboxRef.current.indeterminate = isPartialEachPageSplit;
     }
-  }, [isPartialEachPageSplit]);
+  }, [isPartialEachPageSplit, panelVisible]);
 
   useEffect(() => {
     const previousCuts = previousCutsRef.current;
@@ -465,7 +490,9 @@ export function EditorView({
 
   useEffect(() => {
     setSplitState({ status: "idle" });
-    setFullPreview(null);
+    setFullPreview(false);
+    setDetailSteps([]);
+    setDeleteConfirmation(null);
     previousCutsRef.current = new Set(document.cutBeforePages);
     detailFailedPagesRef.current.clear();
     detailPreviewsRef.current = {};
@@ -703,25 +730,21 @@ export function EditorView({
     requestDetailPreview(hoveredPageNumber);
   }, [document.filePath, document.hoverZoomEnabled, hoveredPageNumber, requestDetailPreview]);
 
-  const resolvedFullPreview = useMemo(() => {
-    if (!fullPreview) {
-      return null;
-    }
-
-    const page =
-      document.pages.find((candidate) => candidate.id === fullPreview.page.id) ??
-      document.pages.find((candidate) => candidate.pageNumber === fullPreview.page.pageNumber) ??
-      fullPreview.page;
-    const detailPreview = detailPreviewsRef.current[page.id];
-    const preview = detailPreview ?? fullPreview.preview;
-
+  // After delete/undo the same page number can refer to a different image.
+  const detailPage = fullPreview ? document.pages[document.lastSelectedPageNumber - 1] : undefined;
+  const resolvedFullPreview = useMemo((): FullPreviewState | null => {
+    if (!detailPage) return null;
+    const preview = detailPreviewsRef.current[detailPage.id] ?? null;
     return {
-      ...fullPreview,
-      page,
+      page: detailPage,
       preview,
-      status: preview ? "ready" : detailFailedPagesRef.current.has(page.id) ? "error" : fullPreview.status,
-    } satisfies FullPreviewState;
-  }, [detailPreviewVersion, document.pages, fullPreview]);
+      status: preview ? "ready" : !document.filePath || detailFailedPagesRef.current.has(detailPage.id) ? "error" : "loading",
+    };
+  }, [detailPreviewVersion, detailPage, document.filePath]);
+
+  useEffect(() => {
+    if (detailPage && document.filePath) requestDetailPreview(detailPage.pageNumber);
+  }, [detailPage?.id, detailPage?.pageNumber, document.filePath, requestDetailPreview]);
 
   const handlePageHover = useCallback((page: PdfPage, point: { x: number; y: number }, preview: PdfPagePreview | null) => {
     pendingHoverRef.current = { page, preview, x: point.x, y: point.y };
@@ -765,7 +788,7 @@ export function EditorView({
   );
 
   const openFullPreviewPage = useCallback(
-    (pageNumber: number, initialTool: DetailTool = "hand", options: FullPreviewPageChangeOptions = {}) => {
+    (pageNumber: number, options: FullPreviewPageChangeOptions = {}) => {
       const page = document.pages[pageNumber - 1];
 
       if (!page) {
@@ -778,19 +801,9 @@ export function EditorView({
         selectPreviewPage(pageNumber);
       }
 
-      const preview = detailPreviewsRef.current[page.id] ?? null;
-      setFullPreview({ initialTool, page, preview, status: preview ? "ready" : "loading" });
-
-      if (!document.filePath) {
-        setFullPreview({ initialTool, page, preview, status: preview ? "ready" : "error" });
-        return;
-      }
-
-      if (!preview) {
-        requestDetailPreview(pageNumber);
-      }
+      setFullPreview(true);
     },
-    [document.filePath, document.pages, focusPreviewPage, requestDetailPreview, selectPreviewPage],
+    [document.pages, focusPreviewPage, selectPreviewPage],
   );
 
   const handleOpenFullPreview = useCallback(
@@ -821,27 +834,47 @@ export function EditorView({
   );
 
   const handleCloseFullPreview = useCallback(() => {
-    setFullPreview(null);
+    setFullPreview(false);
+    setDetailSteps([]);
   }, []);
 
   const handleAddPagePaintEdit = useCallback(
     (pageNumber: number, edit: PdfPagePaintEdit) => {
+      const pageId = document.pages[pageNumber - 1]?.id;
+      if (!pageId) return;
+      // Only track edit IDs after a deletion. The PDF owns the actual undo data.
+      setDetailSteps((steps) => steps.length ? [...steps, { type: "paint", pageId, editId: edit.id }] : steps);
       dispatch({ type: "add-page-paint-edit", pageNumber, edit });
       setSaveState({ status: "idle" });
     },
-    [dispatch],
+    [dispatch, document.pages],
   );
 
-  const handleUndoPagePaintEdit = useCallback(
-    (pageNumber: number) => {
-      dispatch({ type: "undo-page-paint-edit", pageNumber });
-      setSaveState({ status: "idle" });
-    },
-    [dispatch],
-  );
+  const detailStep = detailSteps.at(-1);
+  const lastSnapshot = document.previewUndoStack.at(-1);
+  const undoDetailDelete = detailStep?.type === "delete" &&
+    lastSnapshot?.pages[lastSnapshot.focusPageNumber - 1]?.id === detailStep.pageId;
+
+  function handleUndoDetail(pageNumber: number) {
+    if (fileWriteRunning) return;
+    if (undoDetailDelete && lastSnapshot) {
+      dispatch({ type: "undo-preview-edit" });
+      setPageScrollTarget(lastSnapshot.focusPageNumber);
+    } else {
+      const target = detailStep?.type === "paint"
+        ? document.pages.find((page) => page.id === detailStep.pageId)
+        : document.pages[pageNumber - 1];
+      if (!target?.paintEdits.length) return;
+      if (target.pageNumber !== pageNumber) selectPreviewPage(target.pageNumber);
+      dispatch({ type: "undo-page-paint-edit", pageNumber: target.pageNumber });
+    }
+    setDetailSteps((steps) => steps.slice(0, -1));
+    setSaveState({ status: "idle" });
+  }
 
   const handleRemovePagePaintEdit = useCallback(
     (pageNumber: number, editId: string) => {
+      setDetailSteps((steps) => steps.filter((step) => step.type !== "paint" || step.editId !== editId));
       dispatch({ type: "remove-page-paint-edit", pageNumber, editId });
       setSaveState({ status: "idle" });
     },
@@ -955,6 +988,7 @@ export function EditorView({
     try {
       const metadata = await savePdfEdits(document);
       dispatch({ type: "save-complete", metadata });
+      setDetailSteps([]);
       setSaveState({ status: "success" });
       return true;
     } catch (error: unknown) {
@@ -1004,6 +1038,11 @@ export function EditorView({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (deleteConfirmation) {
+        if (event.key === "Escape") cancelDeletePages();
+        if (event.ctrlKey || event.metaKey || event.key === "Escape") event.preventDefault();
+        return;
+      }
       if (insertRunningRef.current) {
         if ((event.ctrlKey || event.metaKey) || event.key === "Delete" || event.code === "Space") event.preventDefault();
         return;
@@ -1018,7 +1057,7 @@ export function EditorView({
         return;
       }
 
-      if (fullPreview || settingsOpen || deleteConfirmation || closeConfirmationOpen) {
+      if (fullPreview || settingsOpen || closeConfirmationOpen) {
         return;
       }
 
@@ -1144,6 +1183,9 @@ export function EditorView({
       return;
     }
 
+    if (detailPage) {
+      setDetailSteps((steps) => [...steps, { type: "delete", pageId: detailPage.id }]);
+    }
     dispatch({ type: "delete-pages", pageNumbers: deleteConfirmation.pageNumbers });
     setDeleteConfirmation(null);
     setSaveState({ status: "idle" });
@@ -1270,7 +1312,7 @@ export function EditorView({
         </div>
       </header>
 
-      <div className={`editor-layout ${document.detailPanelVisible ? "" : "is-detail-collapsed"}`} inert={insertRunning}>
+      <div className={`editor-layout ${panelVisible ? "" : "is-detail-collapsed"}`} inert={insertRunning}>
         <aside className="tool-rail" aria-label="PDF tools">
           <button className="rail-tool is-active" type="button" aria-label="Select pages">
             <MousePointer2 size={19} />
@@ -1327,13 +1369,18 @@ export function EditorView({
             <FullPreviewOverlay
               pageCount={document.pages.length}
               state={resolvedFullPreview}
+              canDelete={document.pages.length > 1 && !fileWriteRunning}
+              confirmingDelete={Boolean(deleteConfirmation)}
+              onDelete={(pageNumber) => requestDeletePages([pageNumber])}
+              undoDelete={undoDetailDelete}
+              canUndo={!fileWriteRunning && (undoDetailDelete || detailStep?.type === "paint" || resolvedFullPreview.page.paintEdits.length > 0)}
               onAddPaintEdit={handleAddPagePaintEdit}
               onClose={handleCloseFullPreview}
-              onPageChange={(pageNumber, options) => openFullPreviewPage(pageNumber, "hand", options)}
+              onPageChange={openFullPreviewPage}
               onRemovePaintEdit={handleRemovePagePaintEdit}
               onRotateClockwise={handleRotateFullPreview}
               onToggleCutBeforePage={handleToggleCutBeforePage}
-              onUndoPaintEdit={handleUndoPagePaintEdit}
+              onUndo={handleUndoDetail}
               onUpdatePaintEdit={handleUpdatePagePaintEdit}
             />
           ) : null}
@@ -1341,7 +1388,7 @@ export function EditorView({
           {loadState.status === "error" ? <div className="editor-error">{loadState.message}</div> : null}
         </section>
 
-        {document.detailPanelVisible ? (
+        {panelVisible ? (
           <aside className="detail-panel">
             <div className="detail-panel-header">
               <label className={`scale-control is-panel ${document.thumbnailLayout !== "grid" ? "is-disabled" : ""}`}>
@@ -1388,7 +1435,7 @@ export function EditorView({
                 type="button"
                 aria-label="Hide details panel"
                 title="Hide details panel"
-                onClick={() => dispatch({ type: "toggle-detail-panel" })}
+                onClick={togglePanel}
               >
                 <Menu size={18} />
               </button>
@@ -1526,7 +1573,7 @@ export function EditorView({
               type="button"
               aria-label="Show details panel"
               title="Show details panel"
-              onClick={() => dispatch({ type: "toggle-detail-panel" })}
+              onClick={togglePanel}
             >
               <Menu size={18} />
             </button>
@@ -1540,7 +1587,7 @@ export function EditorView({
           <RenderQualityPanel
             activePreset={document.renderQualityPreset}
             customQuality={document.customRenderQuality}
-            isDetailPanelVisible={document.detailPanelVisible}
+            isDetailPanelVisible={panelVisible}
             onCustomChange={handleChangeCustomRenderQuality}
             onClose={() => setSettingsOpen(false)}
             onSelect={handleSelectRenderQuality}
@@ -2316,6 +2363,11 @@ function saveStraightenPanelPosition(position: FloatingPanelPosition) {
 }
 
 function FullPreviewOverlay({
+  canDelete,
+  canUndo,
+  confirmingDelete,
+  onDelete,
+  undoDelete,
   onAddPaintEdit,
   pageCount,
   state,
@@ -2324,9 +2376,14 @@ function FullPreviewOverlay({
   onRemovePaintEdit,
   onRotateClockwise,
   onToggleCutBeforePage,
-  onUndoPaintEdit,
+  onUndo,
   onUpdatePaintEdit,
 }: {
+  canDelete: boolean;
+  canUndo: boolean;
+  confirmingDelete: boolean;
+  onDelete: (pageNumber: number) => void;
+  undoDelete: boolean;
   onAddPaintEdit: (pageNumber: number, edit: PdfPagePaintEdit) => void;
   pageCount: number;
   state: FullPreviewState;
@@ -2335,14 +2392,14 @@ function FullPreviewOverlay({
   onRemovePaintEdit: (pageNumber: number, editId: string) => void;
   onRotateClockwise: (pageNumber: number) => void;
   onToggleCutBeforePage: (pageNumber: number) => void;
-  onUndoPaintEdit: (pageNumber: number) => void;
+  onUndo: (pageNumber: number) => void;
   onUpdatePaintEdit: (pageNumber: number, edit: PdfPagePaintEdit) => void;
 }) {
   const canGoPrevious = state.page.pageNumber > 1;
   const canGoNext = state.page.pageNumber < pageCount;
   const currentPageText = String(state.page.pageNumber);
   const [pageInput, setPageInput] = useState(currentPageText);
-  const [tool, setTool] = useState<DetailTool>(state.initialTool ?? "hand");
+  const [tool, setTool] = useState<DetailTool>("hand");
   const [coverColor, setCoverColor] = useState("#ffffff");
   const [isPickingColor, setIsPickingColor] = useState(false);
   const [colorPickerError, setColorPickerError] = useState<string | null>(null);
@@ -2455,10 +2512,6 @@ function FullPreviewOverlay({
   }, [state.page.id]);
 
   useEffect(() => {
-    setPageInput(currentPageText);
-  }, [currentPageText]);
-
-  useEffect(() => {
     setStraightenInput(Math.abs(straightenDegrees) <= DETAIL_STRAIGHTEN_EPSILON ? "" : formatDegreesInput(straightenDegrees));
   }, [straightenDegrees]);
 
@@ -2492,9 +2545,14 @@ function FullPreviewOverlay({
     setPan({ x: 0, y: 0 });
     setZoom(1);
     pointerStateRef.current = null;
-  }, [currentPageText]);
+  }, [currentPageText, state.page.id]);
 
   useEffect(() => {
+    setTool("hand");
+  }, [pageCount]);
+
+  useEffect(() => {
+    if (confirmingDelete) return;
     const handlePreviewKeyDown = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest("[data-release-notes-dialog]")) return;
       if (colorPickerAbortRef.current) {
@@ -2590,7 +2648,7 @@ function FullPreviewOverlay({
 
       if ((event.ctrlKey || event.metaKey) && key === "z") {
         event.preventDefault();
-        undoPaintEdit();
+        undoDetail();
         return;
       }
 
@@ -2618,7 +2676,9 @@ function FullPreviewOverlay({
     draftCrop,
     onRotateClockwise,
     onToggleCutBeforePage,
-    onUndoPaintEdit,
+    canUndo,
+    confirmingDelete,
+    onUndo,
     state.page.pageNumber,
     tool,
   ]);
@@ -2697,12 +2757,22 @@ function FullPreviewOverlay({
     onRotateClockwise(state.page.pageNumber);
   }
 
-  function undoPaintEdit() {
+  function deletePreviewPage() {
     if (tool === "crop") {
       nudgeCropActions();
       return;
     }
-    onUndoPaintEdit(state.page.pageNumber);
+    finishActiveTextEdit();
+    onDelete(state.page.pageNumber);
+  }
+
+  function undoDetail() {
+    if (tool === "crop") {
+      nudgeCropActions();
+      return;
+    }
+    if (!canUndo) return;
+    onUndo(state.page.pageNumber);
     setActiveTextEditId(null);
   }
 
@@ -3265,7 +3335,6 @@ function FullPreviewOverlay({
     }
   }
 
-  const canUndoPaint = state.page.paintEdits.length > 0;
   const paintToolbar = (
     <div
       className="detail-paint-toolbar"
@@ -3331,7 +3400,13 @@ function FullPreviewOverlay({
       >
         <Scissors size={18} />
       </button>
-      <button type="button" aria-label="Undo last paint edit" title="Undo (Ctrl+Z)" disabled={!canUndoPaint} onClick={undoPaintEdit}>
+      <button
+        type="button"
+        aria-label={undoDelete ? "Restore deleted page" : "Undo last paint edit"}
+        title={undoDelete ? "Restore deleted page (Ctrl+Z)" : "Undo (Ctrl+Z)"}
+        disabled={!canUndo}
+        onClick={undoDetail}
+      >
         <Undo2 size={18} />
       </button>
     </div>
@@ -3408,7 +3483,7 @@ function FullPreviewOverlay({
   ) : null;
 
   return (
-    <div className="full-preview-overlay" role="dialog" aria-modal="true" aria-label={`Page ${state.page.pageNumber} preview`} onMouseDown={closePreview}>
+    <div className="full-preview-overlay" inert={confirmingDelete} role="dialog" aria-modal="true" aria-label={`Page ${state.page.pageNumber} preview`} onMouseDown={closePreview}>
       {colorPickerError ? (
         <aside className="split-toast is-error color-picker-error" role="alert" onMouseDown={(event) => event.stopPropagation()}>
           <div className="split-toast-rail" />
@@ -3545,6 +3620,16 @@ function FullPreviewOverlay({
           </button>
           <span>of {pageCount}</span>
           <i aria-hidden="true" />
+          <button
+            type="button"
+            className="delete-preview-page"
+            aria-label="Delete current page"
+            title="Delete current page"
+            disabled={!canDelete}
+            onClick={deletePreviewPage}
+          >
+            <Trash2 size={18} />
+          </button>
           <button type="button" aria-label="Rotate page right" onClick={rotatePreviewPage}>
             <RotateCw size={18} />
           </button>

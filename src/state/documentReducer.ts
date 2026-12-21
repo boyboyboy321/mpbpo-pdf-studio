@@ -484,12 +484,20 @@ function undoPreviewEdit(document: PdfDocument): PdfDocument {
     return document;
   }
 
+  // Restore the order and deleted pages, not stale edits on surviving pages.
+  const livePages = new Map(document.pages.map((page) => [page.id, page]));
+  const pages = snapshot.pages.map((page) => {
+    const live = livePages.get(page.id);
+    if (!live) return page;
+    return { ...live, pageNumber: page.pageNumber, previewVariant: page.previewVariant };
+  });
+
   return {
     ...document,
     cutBeforePages: new Set(snapshot.cutBeforePages),
     isDirty: true,
     lastSelectedPageNumber: snapshot.lastSelectedPageNumber,
-    pages: snapshot.pages,
+    pages,
     previewUndoStack: document.previewUndoStack.slice(0, -1),
     selectedPages: new Set(snapshot.selectedPages),
   };

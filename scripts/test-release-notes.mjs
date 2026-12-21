@@ -81,10 +81,18 @@ try {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Delete");
     assert.deepEqual(await page.evaluate(() => window.backgroundKeys), [], "Background shortcuts must not receive modal keys");
-    await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    // Exercise overflow even when this release's notes fit the dialog.
+    await body.evaluate(el => {
+      if (el.scrollHeight <= el.clientHeight) {
+        const content = Array.from(el.children);
+        el.append(...content.map(section => section.cloneNode(true)));
+      }
+      el.scrollTop = el.scrollHeight;
+    });
     assert(await body.evaluate(el => el.scrollTop > 0), "Long notes must scroll");
+    const scrolledBounds = await dialog.boundingBox();
     const header = await dialog.locator("header").boundingBox();
-    assert(header.y >= bounds.y && header.y + header.height < bounds.y + bounds.height);
+    assert(header.y >= scrolledBounds.y && header.y + header.height < scrolledBounds.y + scrolledBounds.height);
     await page.screenshot({ path: resolve(output, `release-notes-${viewport.width}.png`) });
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
